@@ -1,0 +1,91 @@
+@model CleanArchitect.Domain.Entities.PollVoting.Poll
+@{
+    ViewData["Title"] = "Respond to poll";
+    var canParticipate = ViewBag.CanParticipate as bool? ?? true;
+    var accessMessage = ViewBag.AccessMessage as string;
+}
+
+<div class="container py-4">
+    <div class="row justify-content-center">
+        <div class="col-lg-8">
+            <div class="card shadow-sm">
+                <div class="card-body">
+                    <h2 class="mb-3">@Model.Title</h2>
+                    @if (!string.IsNullOrWhiteSpace(Model.Description))
+                    {
+                        <p class="text-muted mb-4">@Model.Description</p>
+                    }
+
+                    @if (TempData["Success"] != null)
+                    {
+                        <div class="alert alert-success">@TempData["Success"]</div>
+                    }
+
+                    @if (TempData["Error"] != null)
+                    {
+                        <div class="alert alert-danger">@TempData["Error"]</div>
+                    }
+
+                    @if (TempData["Success"] != null)
+                    {
+                        <div class="alert alert-success">@TempData["Success"]</div>
+                        <p class="text-muted">Thank you for participating in the survey.</p>
+                    }
+                    else if (ViewBag.AlreadyVoted == true)
+                    {
+                        <div class="alert alert-info">You have already submitted a response to this poll. Thank you for participating.</div>
+                    }
+                    else if (!canParticipate && !string.IsNullOrWhiteSpace(accessMessage))
+                    {
+                        <div class="alert alert-warning">@accessMessage</div>
+                    }
+                    else
+                    {
+                        <form asp-action="Vote" method="post">
+                            @Html.AntiForgeryToken()
+                            @Html.ValidationSummary(true, "", new { @class = "text-danger mb-3" })
+                            <input type="hidden" name="PollId" value="@Model.Id" />
+
+                            @for (var qi = 0; qi < Model.Questions.Count; qi++)
+                            {
+                                var question = Model.Questions.OrderBy(x => x.DisplayOrder).ElementAt(qi);
+                                <div class="border rounded p-3 mb-3">
+                                    <h5 class="mb-3">@question.Prompt</h5>
+                                    <input type="hidden" name="Answers[@qi].QuestionId" value="@question.Id" />
+                                    <input type="hidden" name="Answers[@qi].QuestionType" value="@((int)question.Type)" />
+
+                                    @if (question.Type == CleanArchitect.Domain.Entities.PollVoting.PollType.Text)
+                                    {
+                                        <textarea class="form-control" name="Answers[@qi].ResponseText" rows="4" placeholder="Enter your response..."></textarea>
+                                    }
+                                    else if (question.Type == CleanArchitect.Domain.Entities.PollVoting.PollType.MultipleChoice)
+                                    {
+                                        @foreach (var option in question.Options.OrderBy(x => x.DisplayOrder))
+                                        {
+                                            <div class="form-check mb-2">
+                                                <input class="form-check-input" type="checkbox" name="Answers[@qi].SelectedOptionIds" value="@option.Id" />
+                                                <label class="form-check-label">@option.Text</label>
+                                            </div>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        @foreach (var option in question.Options.OrderBy(x => x.DisplayOrder))
+                                        {
+                                            <div class="form-check mb-2">
+                                                <input class="form-check-input" type="radio" name="Answers[@qi].SelectedOptionIds" value="@option.Id" />
+                                                <label class="form-check-label">@option.Text</label>
+                                            </div>
+                                        }
+                                    }
+                                </div>
+                            }
+
+                            <button type="submit" class="btn btn-primary btn-lg">Submit</button>
+                        </form>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+</div>

@@ -1,0 +1,51 @@
+@model CleanArchitect.Application.DTOs.PollVoting.PollStatsDto
+
+<div class="card">
+    <div class="card-body">
+        <h4>Statistics</h4>
+        <p><strong>Total respondents:</strong> @Model.TotalVotes</p>
+
+        @foreach (var question in Model.Questions)
+        {
+            <div class="mt-4 border-top pt-3">
+                <h5>@question.Prompt</h5>
+                @if (question.QuestionType != (int)CleanArchitect.Domain.Entities.PollVoting.PollType.Text)
+                {
+                    <p class="text-muted small mb-3">@question.TotalResponses responses</p>
+                    <div class="list-group">
+                        @foreach (var item in question.Options)
+                        {
+                            <div class="list-group-item">
+                                <div class="d-flex justify-content-between align-items-center">
+                                    <span>@item.Text</span>
+                                    <span>@item.VoteCount votes · @item.Percentage.ToString("0.0")%</span>
+                                </div>
+                                <div class="progress mt-2" style="height: 10px;">
+                                    <div class="progress-bar bg-primary" role="progressbar" style="width: @item.Percentage.ToString("0.0")%;" aria-valuenow="@item.Percentage" aria-valuemin="0" aria-valuemax="100"></div>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <div class="mt-2">
+                        @if (question.TextResponses?.Any() == true)
+                        {
+                            <ul class="list-group">
+                                @foreach (var response in question.TextResponses)
+                                {
+                                    <li class="list-group-item">@response</li>
+                                }
+                            </ul>
+                        }
+                        else
+                        {
+                            <p class="text-muted">No text responses yet.</p>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </div>
+</div>

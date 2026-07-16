@@ -1,0 +1,49 @@
+@model CleanArchitect.Domain.Entities.PollVoting.Poll
+@{
+    ViewData["Title"] = "Share Poll";
+    var shareUrl = ViewBag.ShareUrl as string;
+    var qrCodeBase64 = ViewBag.QrCodeBase64 as string;
+}
+
+<div class="container py-4">
+    <div class="card shadow-sm">
+        <div class="card-body">
+            <h2 class="mb-3">Poll created successfully</h2>
+            <p class="text-success fw-bold">✔ The poll has been created successfully.</p>
+
+            <h4 class="mt-4">Title</h4>
+            <p>@Model.Title</p>
+
+            <h4 class="mt-4">Share link</h4>
+            <div class="input-group mb-3">
+                <input id="shareLink" class="form-control" value="@shareUrl" readonly />
+                <button class="btn btn-outline-primary" type="button" onclick="copyLink()">Copy</button>
+            </div>
+
+            <div class="mt-4">
+                <h4>QR code</h4>
+                @if (!string.IsNullOrEmpty(qrCodeBase64))
+                {
+                    <img src="data:image/png;base64,@qrCodeBase64" alt="QR Code" class="img-fluid" style="max-width: 250px;" />
+                }
+            </div>
+
+            <div class="mt-4 d-flex gap-2">
+                <a class="btn btn-primary" asp-action="Details" asp-route-id="@Model.Id">View details</a>
+                <a class="btn btn-outline-secondary" asp-action="Index">Back to list</a>
+            </div>
+        </div>
+    </div>
+</div>
+
+@section Scripts {
+<script>
+function copyLink() {
+    const input = document.getElementById('shareLink');
+    if (!input) return;
+    input.select();
+    navigator.clipboard.writeText(input.value);
+    alert('Share link copied');
+}
+</script>
+}

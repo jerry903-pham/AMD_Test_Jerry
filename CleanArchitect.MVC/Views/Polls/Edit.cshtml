@@ -1,0 +1,177 @@
+@model CleanArchitect.MVC.ViewModels.PollVoting.PollCreateViewModel
+@{
+    ViewData["Title"] = "Edit Poll";
+}
+
+<div class="container py-4">
+    <h2>Edit poll</h2>
+    <form asp-action="Edit" asp-route-id="@Model.Id" method="post">
+        @Html.AntiForgeryToken()
+        @Html.ValidationSummary(true, "", new { @class = "text-danger" })
+        <input type="hidden" asp-for="Id" />
+        <div class="mb-3">
+            <label asp-for="Title" class="form-label">Title</label>
+            <input asp-for="Title" class="form-control" />
+            <span asp-validation-for="Title" class="text-danger"></span>
+        </div>
+        <div class="mb-3">
+            <label asp-for="Description" class="form-label">Description</label>
+            <textarea asp-for="Description" class="form-control"></textarea>
+            <span asp-validation-for="Description" class="text-danger"></span>
+        </div>
+        <div class="mb-3 form-check">
+            <input asp-for="RequireLogin" class="form-check-input" />
+            <label asp-for="RequireLogin" class="form-check-label">Require login to respond</label>
+        </div>
+        <div class="mb-3 form-check">
+            <input asp-for="IsAnonymous" class="form-check-input" />
+            <label asp-for="IsAnonymous" class="form-check-label">Anonymous responses</label>
+        </div>
+        <div class="mb-3">
+            <label class="form-label">Start time</label>
+            <input asp-for="StartsAt" class="form-control" type="datetime-local" />
+            <small class="text-muted">Leave empty to open immediately after editing.</small>
+        </div>
+        <div class="mb-3">
+            <label class="form-label">End time</label>
+            <input asp-for="EndsAt" class="form-control" type="datetime-local" />
+            <small class="text-muted">Leave empty to keep the poll open indefinitely.</small>
+        </div>
+
+        <div id="questions-container">
+            @for (var i = 0; i < Model.Questions.Count; i++)
+            {
+                var question = Model.Questions[i];
+                <div class="card mb-3 p-3 question-block">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <h5>Question @(i + 1)</h5>
+                        <button type="button" class="btn btn-sm btn-outline-danger" onclick="removeQuestion(this)">×</button>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label">Question content</label>
+                        <input name="Questions[@i].Prompt" class="form-control" value="@question.Prompt" />
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label">Question type</label>
+                        <select name="Questions[@i].Type" class="form-select question-type-select">
+                            @foreach (var type in Enum.GetValues<CleanArchitect.Domain.Entities.PollVoting.PollType>())
+                            {
+                                <option value="@((int)type)" selected="@(type == (CleanArchitect.Domain.Entities.PollVoting.PollType)question.Type)">@type</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="mb-2 options-block">
+                        <label class="form-label">Options (one per line)</label>
+                        <textarea name="Questions[@i].OptionsRaw" class="form-control" rows="4">@question.OptionsRaw</textarea>
+                        <div class="form-text">Only used for choice questions. Leave empty for text questions.</div>
+                    </div>
+                </div>
+            }
+        </div>
+
+        <button type="button" class="btn btn-outline-primary mb-3" onclick="addQuestion()">+ Add question</button>
+        <div class="d-flex gap-2">
+            <button type="submit" class="btn btn-primary">Save changes</button>
+            <a class="btn btn-secondary" asp-action="Details" asp-route-id="@Model.Id">Cancel</a>
+        </div>
+    </form>
+</div>
+
+@section Scripts {
+<script>
+function addQuestion() {
+    const container = document.getElementById('questions-container');
+    const index = container.children.length;
+    const block = document.createElement('div');
+    block.className = 'card mb-3 p-3 question-block';
+    block.innerHTML = `
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <h5>Question ${index + 1}</h5>
+            <button type="button" class="btn btn-sm btn-outline-danger" onclick="removeQuestion(this)">×</button>
+        </div>
+        <div class="mb-2">
+            <label class="form-label">Question content</label>
+            <input name="Questions[${index}].Prompt" class="form-control" />
+        </div>
+        <div class="mb-2">
+            <label class="form-label">Question type</label>
+            <select name="Questions[${index}].Type" class="form-select question-type-select">
+                <option value="2">SingleChoice</option>
+                <option value="3">MultipleChoice</option>
+                <option value="4">Text</option>
+            </select>
+        </div>
+        <div class="mb-2 options-block">
+            <label class="form-label">Options (one per line)</label>
+            <textarea name="Questions[${index}].OptionsRaw" class="form-control" rows="4"></textarea>
+            <div class="form-text">Only used for choice questions. Leave empty for text questions.</div>
+        </div>`;
+    container.appendChild(block);
+    const typeSelect = block.querySelector('.question-type-select');
+    if (typeSelect) {
+        typeSelect.addEventListener('change', () => updateQuestionBlock(block));
+    }
+    updateQuestionBlock(block);
+}
+
+function updateQuestionBlock(block) {
+    const typeSelect = block.querySelector('.question-type-select');
+    const optionsBlock = block.querySelector('.options-block');
+    if (!typeSelect || !optionsBlock) {
+        return;
+    }
+    const selectedType = Number(typeSelect.value);
+    optionsBlock.style.display = selectedType === 4 ? 'none' : '';
+}
+
+function updateAllQuestionBlocks() {
+    document.querySelectorAll('.question-block').forEach(updateQuestionBlock);
+}
+
+function reindexQuestionBlocks() {
+    const container = document.getElementById('questions-container');
+    if (!container) {
+        return;
+    }
+
+    const blocks = Array.from(container.querySelectorAll('.question-block'));
+    blocks.forEach((block, index) => {
+        const heading = block.querySelector('h5');
+        if (heading) {
+            heading.textContent = `Question ${index + 1}`;
+        }
+
+        block.querySelectorAll('input, select, textarea').forEach((element) => {
+            if (!element.name) {
+                return;
+            }
+            const match = element.name.match(/Questions\[(\d+)\]\.(.+)/);
+            if (match) {
+                element.name = `Questions[${index}].${match[2]}`;
+            }
+        });
+
+        updateQuestionBlock(block);
+    });
+}
+
+function removeQuestion(button) {
+    const block = button.closest('.question-block');
+    if (!block) {
+        return;
+    }
+    block.remove();
+    reindexQuestionBlocks();
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+    updateAllQuestionBlocks();
+    document.querySelectorAll('.question-type-select').forEach(select => {
+        const block = select.closest('.question-block');
+        if (block) {
+            select.addEventListener('change', () => updateQuestionBlock(block));
+        }
+    });
+});
+</script>
+}

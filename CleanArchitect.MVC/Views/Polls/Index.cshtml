@@ -1,0 +1,48 @@
+@model List<CleanArchitect.Domain.Entities.PollVoting.Poll>
+@{
+    ViewData["Title"] = "Poll List";
+}
+
+<div class="container py-4">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <h2>Open polls</h2>
+        <a class="btn btn-primary" asp-action="Create">Create new poll</a>
+    </div>
+
+    @if (TempData["Success"] != null)
+    {
+        <div class="alert alert-success">@TempData["Success"]</div>
+    }
+
+    @if (!Model.Any())
+    {
+        <div class="alert alert-info">There are no open polls yet.</div>
+    }
+
+    <div class="row g-4">
+        @foreach (var poll in Model)
+        {
+            <div class="col-md-6">
+                <div class="card shadow-sm">
+                    <div class="card-body">
+                        <h5 class="card-title">@poll.Title</h5>
+                        <p class="card-text text-muted">@poll.Description</p>
+                        <p class="mb-2"><strong>Questions:</strong> @poll.Questions.Count</p>
+                        <p class="mb-2"><strong>Login required:</strong> @(poll.RequireLogin ? "Yes" : "No")</p>
+                        <p class="mb-2"><strong>Time:</strong> @(poll.StartsAt.HasValue ? poll.StartsAt.Value.ToLocalTime().ToString("dd/MM/yyyy HH:mm") : "Immediate") - @(poll.EndsAt.HasValue ? poll.EndsAt.Value.ToLocalTime().ToString("dd/MM/yyyy HH:mm") : "No limit")</p>
+                        <div class="d-flex gap-2">
+                            <a class="btn btn-outline-primary" asp-action="Details" asp-route-id="@poll.Id">View details</a>
+                            @if (ViewBag.CurrentUserId != null && string.Equals(ViewBag.CurrentUserId, poll.CreatedById, System.StringComparison.Ordinal))
+                            {
+                                <form asp-action="Delete" asp-route-id="@poll.Id" method="post" onsubmit="return confirm('Are you sure you want to delete this poll?');">
+                                    @Html.AntiForgeryToken()
+                                    <button type="submit" class="btn btn-outline-danger">Delete</button>
+                                </form>
+                            }
+                        </div>
+                    </div>
+                </div>
+            </div>
+        }
+    </div>
+</div>
