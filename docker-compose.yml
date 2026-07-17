@@ -1,0 +1,55 @@
+version: "3.9"
+
+services:
+  # ---------- Your ASP.NET Core MVC app ----------
+  cleanarchitect-mvc:
+    build:
+      context: .
+      dockerfile: CleanArchitect.MVC/Dockerfile
+    container_name: cleanarchitect-mvc
+    ports:
+      - "8080:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      # Overrides appsettings.json ConnectionStrings:EBikeShopConnection
+      ConnectionStrings__EBikeShopConnection: "Server=sqlserver,1433;Database=EBikeShopDbContext2;User Id=sa;Password=YourStrong!Passw0rd;TrustServerCertificate=True;MultipleActiveResultSets=true;"
+      ConnectionStrings__EBikeShopIdentityConnection: "Server=sqlserver,1433;Database=EBikeShopIdentityDbContext;User Id=sa;Password=YourStrong!Passw0rd;TrustServerCertificate=True;MultipleActiveResultSets=true;"
+      # Overrides appsettings.json Redis:ConnectionString -> this is what turns Redis caching ON
+      Redis__ConnectionString: "redis:6379"
+      Redis__InstanceName: "CleanArchitectCache"
+    depends_on:
+      - sqlserver
+      - redis
+    networks:
+      - cleanarchitect-net
+
+  # ---------- SQL Server ----------
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: cleanarchitect-sqlserver
+    environment:
+      ACCEPT_EULA: "Y"
+      SA_PASSWORD: "YourStrong!Passw0rd"
+      MSSQL_PID: "Express"
+    ports:
+      - "1433:1433"
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+    networks:
+      - cleanarchitect-net
+
+  # ---------- Redis ----------
+  redis:
+    image: redis:7-alpine
+    container_name: cleanarchitect-redis
+    ports:
+      - "6379:6379"
+    networks:
+      - cleanarchitect-net
+
+volumes:
+  sqlserver-data:
+
+networks:
+  cleanarchitect-net:
+    driver: bridge
