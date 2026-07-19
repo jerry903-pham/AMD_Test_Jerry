@@ -17,78 +17,10 @@ namespace CleanArchitect.Infrastructure.Migrations.EBikeShop
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.9")
+                .HasAnnotation("ProductVersion", "10.0.10")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
-
-            modelBuilder.Entity("CleanArchitect.Domain.Entities.BikeShop.Bike", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<string>("BrandName")
-                        .IsRequired()
-                        .HasMaxLength(150)
-                        .HasColumnType("nvarchar(150)");
-
-                    b.Property<Guid?>("CategoryId")
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<string>("Description")
-                        .HasMaxLength(5000)
-                        .HasColumnType("nvarchar(max)");
-
-                    b.Property<string>("ImageName")
-                        .HasColumnType("nvarchar(max)");
-
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasMaxLength(150)
-                        .HasColumnType("nvarchar(150)");
-
-                    b.Property<int>("Position")
-                        .HasColumnType("int");
-
-                    b.Property<int>("Year")
-                        .HasColumnType("int");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("CategoryId");
-
-                    b.ToTable("Bikes", t =>
-                        {
-                            t.HasCheckConstraint("CK_Bike_Year", "[Year] >= 1900 AND [Year] <= 9999");
-                        });
-                });
-
-            modelBuilder.Entity("CleanArchitect.Domain.Entities.BikeShop.Category", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<string>("Description")
-                        .HasMaxLength(5000)
-                        .HasColumnType("nvarchar(max)");
-
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasMaxLength(150)
-                        .HasColumnType("nvarchar(150)");
-
-                    b.Property<int>("Position")
-                        .HasColumnType("int");
-
-                    b.HasKey("Id");
-
-                    b.ToTable("Categories", t =>
-                        {
-                            t.HasCheckConstraint("CK_Category_Position", "[Position] >= 1 AND [Position] <= 2147483647");
-                        });
-                });
 
             modelBuilder.Entity("CleanArchitect.Domain.Entities.PollVoting.Poll", b =>
                 {
@@ -276,15 +208,6 @@ namespace CleanArchitect.Infrastructure.Migrations.EBikeShop
                     b.ToTable("PollVotes");
                 });
 
-            modelBuilder.Entity("CleanArchitect.Domain.Entities.BikeShop.Bike", b =>
-                {
-                    b.HasOne("CleanArchitect.Domain.Entities.BikeShop.Category", "Category")
-                        .WithMany("Bikes")
-                        .HasForeignKey("CategoryId");
-
-                    b.Navigation("Category");
-                });
-
             modelBuilder.Entity("CleanArchitect.Domain.Entities.PollVoting.PollOption", b =>
                 {
                     b.HasOne("CleanArchitect.Domain.Entities.PollVoting.Poll", "Poll")
@@ -348,11 +271,6 @@ namespace CleanArchitect.Infrastructure.Migrations.EBikeShop
                     b.Navigation("Question");
 
                     b.Navigation("QuestionOption");
-                });
-
-            modelBuilder.Entity("CleanArchitect.Domain.Entities.BikeShop.Category", b =>
-                {
-                    b.Navigation("Bikes");
                 });
 
             modelBuilder.Entity("CleanArchitect.Domain.Entities.PollVoting.Poll", b =>

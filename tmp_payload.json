@@ -1,0 +1,1 @@
+{"title":"Test Poll from CI","description":"desc","requireLogin":false,"isAnonymous":false,"questions":[{"prompt":"Q1","type":1,"options":["A","B"]}] }

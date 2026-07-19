@@ -403,71 +403,98 @@ namespace CleanArchitect.Infrastructure.Services
             return true;
         }
 
-        public async Task<bool> UpdatePollAsync(Guid pollId, PollCreateRequestDto request, string? userId)
-        {
-            var existing = await _context.Polls
-                .Include(x => x.Questions)
-                .ThenInclude(x => x.Options)
-                .FirstOrDefaultAsync(x => x.Id == pollId);
+		public async Task<bool> UpdatePollAsync(Guid pollId, PollCreateRequestDto request, string? userId)
+		{
+			// 1. Fetch the poll AND its complete nested lists into memory tracker
+			var existing = await _context.Polls
+				.Include(x => x.Questions)
+					.ThenInclude(x => x.Options)
+				.FirstOrDefaultAsync(x => x.Id == pollId);
 
-            if (existing == null)
-            {
-                return false;
-            }
+			if (existing == null)
+			{
+				return false;
+			}
 
-            var canEdit = existing.Status == PollStatus.Draft
-                || existing.Status == PollStatus.Scheduled
-                && (!existing.StartsAt.HasValue || DateTimeOffset.UtcNow < existing.StartsAt.Value);
+			var canEdit = existing.Status == PollStatus.Draft ||
+						  (existing.Status == PollStatus.Scheduled && (!existing.StartsAt.HasValue || DateTimeOffset.UtcNow < existing.StartsAt.Value));
 
-            if (!canEdit)
-            {
-                return false;
-            }
+			if (!canEdit)
+			{
+				return false;
+			}
 
-            existing.Title = request.Title;
-            existing.Description = request.Description;
-            existing.RequireLogin = request.RequireLogin;
-            existing.IsAnonymous = request.IsAnonymous;
-            existing.StartsAt = request.StartsAt;
-            existing.EndsAt = request.EndsAt;
-            existing.Status = PollStatus.Scheduled;
-            existing.UpdatedById = userId;
-            existing.UpdatedAt = DateTimeOffset.UtcNow;
+			// 2. Update parent scalar properties safely
+			existing.Title = request.Title;
+			existing.Description = request.Description;
+			existing.RequireLogin = request.RequireLogin;
+			existing.IsAnonymous = request.IsAnonymous;
+			existing.StartsAt = request.StartsAt;
+			existing.EndsAt = request.EndsAt;
+			existing.Status = PollStatus.Scheduled;
+			existing.UpdatedById = userId;
+			existing.UpdatedAt = DateTimeOffset.UtcNow;
 
-            _context.RemoveRange(existing.Questions);
+			// 3. Remove existing questions — cascade delete removes their
+			//    child Options automatically. Do NOT also RemoveRange the
+			//    Options yourself.
+			if (existing.Questions != null && existing.Questions.Count > 0)
+			{
+				_context.Set<PollQuestion>().RemoveRange(existing.Questions);
+			}
 
-            existing.Questions = request.Questions
-                .Where(x => !string.IsNullOrWhiteSpace(x.Prompt))
-                .Select((question, index) =>
-                {
-                    var questionType = (PollType)question.Type;
-                    var options = new List<PollQuestionOption>();
+			// Clear the in-memory navigation collection too, so nothing stale
+			// lingers on `existing` before we assign the new list in step 5.
+			existing.Questions = new List<PollQuestion>();
 
-                    if (questionType != PollType.Text)
-                    {
-                        options = question.Options
-                            .Where(x => !string.IsNullOrWhiteSpace(x))
-                            .Select((text, optionIndex) => new PollQuestionOption { Text = text.Trim(), DisplayOrder = optionIndex })
-                            .ToList();
-                    }
+			// 4. Map request structures into fresh object tracks
+			var updatedQuestions = new List<PollQuestion>();
+			var questionIndex = 0;
 
-                    return new PollQuestion
-                    {
-                        PollId = existing.Id,
-                        Prompt = question.Prompt.Trim(),
-                        Type = questionType,
-                        AllowMultipleChoice = questionType == PollType.MultipleChoice,
-                        DisplayOrder = index,
-                        Options = options
-                    };
-                })
-                .ToList();
+			foreach (var questionDto in request.Questions.Where(x => !string.IsNullOrWhiteSpace(x.Prompt)))
+			{
+				var questionType = (PollType)questionDto.Type;
+				var options = new List<PollQuestionOption>();
 
-            await _context.SaveChangesAsync();
-            return true;
-        }
+				if (questionType != PollType.Text && questionDto.Options != null)
+				{
+					options = questionDto.Options
+						.Where(x => !string.IsNullOrWhiteSpace(x))
+						.Select((text, optionIndex) => new PollQuestionOption
+						{
+							Text = text.Trim(),
+							DisplayOrder = optionIndex
+						})
+						.ToList();
+				}
 
-        public async Task<bool> OpenPollAsync(Guid pollId)
+				updatedQuestions.Add(new PollQuestion
+				{
+					PollId = existing.Id,
+					Prompt = questionDto.Prompt.Trim(),
+					Type = questionType,
+					AllowMultipleChoice = questionType == PollType.MultipleChoice,
+					DisplayOrder = questionIndex++,
+					Options = options
+				});
+			}
+
+			// 5. Reassign the brand new clean tracking array back to the parent
+			//    property AND explicitly mark the whole graph as Added.
+			//    This is the actual fix: without AddRange, EF's change tracker
+			//    can mistake these new entities for existing ones (especially if
+			//    Id is pre-populated via a default Guid.NewGuid() initializer)
+			//    and emit UPDATE statements instead of INSERT statements,
+			//    which is what caused the "0 rows affected" concurrency error.
+			existing.Questions = updatedQuestions;
+			_context.Set<PollQuestion>().AddRange(updatedQuestions);
+
+			// 6. Commit everything inside one single safe transaction block
+			await _context.SaveChangesAsync();
+			return true;
+		}
+
+		public async Task<bool> OpenPollAsync(Guid pollId)
         {
             var poll = await _context.Polls.FirstOrDefaultAsync(x => x.Id == pollId);
             if (poll == null)

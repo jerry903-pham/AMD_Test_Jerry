@@ -1,0 +1,15 @@
+[
+  {
+    "Name": "New Profile",
+    "Projects": [
+      {
+        "Path": "CleanArchitect.API\\CleanArchitect.API.csproj",
+        "Action": "Start"
+      },
+      {
+        "Path": "CleanArchitect.MVC\\CleanArchitect.MVC.csproj",
+        "Action": "Start"
+      }
+    ]
+  }
+]

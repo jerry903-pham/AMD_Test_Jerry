@@ -28,6 +28,8 @@
         .build();
 
     connection.on('PollStatisticsUpdated', function (stats) {
+        console.log('RECEIVED STATS UPDATE:', stats);
+
         if (totalVotesElement) {
             totalVotesElement.textContent = stats.totalVotes;
         }

@@ -8,32 +8,39 @@ using CleanArchitect.MVC.ViewModels.PollVoting;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.AspNetCore.Http.Extensions;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.SignalR;
 using System.Text;
+using System.Text.Json;
 
 namespace CleanArchitect.MVC.Controllers
 {
     public class PollsController : Controller
     {
-        private readonly IPollVotingService _pollVotingService;
-        private readonly UserManager<EBikeUser> _userManager;
-        private readonly IQRCodeService _qrCodeService;
-        private readonly IHubContext<PollStatisticsHub> _hubContext;
+		private readonly IHttpClientFactory _httpClientFactory;
+		private readonly UserManager<EBikeUser> _userManager;
+		private readonly IQRCodeService _qrCodeService;
+		private readonly IHubContext<PollStatisticsHub> _hubContext;
+		private readonly ILogger<PollsController> _logger;
 
-        public PollsController(IPollVotingService pollVotingService, UserManager<EBikeUser> userManager, IQRCodeService qrCodeService, IHubContext<PollStatisticsHub> hubContext)
-        {
-            _pollVotingService = pollVotingService;
-            _userManager = userManager;
-            _qrCodeService = qrCodeService;
-            _hubContext = hubContext;
-        }
+		public PollsController(
+			IHttpClientFactory httpClientFactory,
+			UserManager<EBikeUser> userManager,
+			IQRCodeService qrCodeService,
+			IHubContext<PollStatisticsHub> hubContext,
+			ILogger<PollsController> logger)
+		{
+			_httpClientFactory = httpClientFactory;
+			_userManager = userManager;
+			_qrCodeService = qrCodeService;
+			_hubContext = hubContext;
+			_logger = logger;
+		}
 
-        private static Poll MapToPoll(PollDetailDto? poll)
+		private static Poll MapToPoll(PollDetailDto? poll)
         {
-            if (poll == null)
+			if (poll == null)
             {
                 return null!;
             }
@@ -158,12 +165,19 @@ namespace CleanArchitect.MVC.Controllers
         public async Task<IActionResult> Index()
         {
             var user = await _userManager.GetUserAsync(User);
-            var polls = user == null
-                ? new List<Poll>()
-                : MapToPolls(await _pollVotingService.GetUserAccessiblePollsAsync(user.Id));
-            ViewBag.CurrentUserId = user?.Id;
-            return View(polls);
-        }
+			var client = _httpClientFactory.CreateClient("API");
+			List<Poll> polls = new();
+
+			if (user != null)
+			{
+				var pollDtos = await client.GetFromJsonAsync<List<PollDetailDto>>
+					($"api/PollVoting/my?userId={user.Id}");
+
+				polls = MapToPolls(pollDtos ?? new List<PollDetailDto>());
+			}
+			ViewBag.CurrentUserId = user?.Id;
+			return View(polls);
+		}
 
         [Authorize]
         public IActionResult Create()
@@ -184,6 +198,7 @@ namespace CleanArchitect.MVC.Controllers
         public async Task<IActionResult> Create(PollCreateViewModel model)
         {
             var user = await _userManager.GetUserAsync(User);
+            var client = _httpClientFactory.CreateClient("API");
             var validQuestions = new List<PollQuestion>();
 
             for (var index = 0; index < model.Questions.Count; index++)
@@ -276,61 +291,114 @@ namespace CleanArchitect.MVC.Controllers
                 Questions = request
             };
 
-            var created = await _pollVotingService.CreatePollAsync(createRequest, user?.Id);
-            return RedirectToAction(nameof(SharePage), new { id = created.Id });
+			var response = await client.PostAsJsonAsync(
+				$"api/PollVoting?userId={user?.Id}",
+				createRequest);
+
+			// Diagnostic logging: record response details from API call
+			try
+			{
+				_logger.LogInformation("Create poll API response status: {StatusCode}", response.StatusCode);
+				_logger.LogInformation("Create poll API response headers: {Headers}", response.Headers.ToString());
+				_logger.LogInformation("Create poll API content type: {ContentType}", response.Content.Headers.ContentType?.ToString());
+				var responseBody = await response.Content.ReadAsStringAsync();
+				_logger.LogInformation("Create poll API raw body: {Body}", responseBody);
+
+				if (!response.IsSuccessStatusCode)
+				{
+					ModelState.AddModelError(string.Empty, "Failed to create poll.");
+					return View(model);
+				}
+
+				// Attempt to deserialize the response into DTO and log JsonException if it occurs
+				PollDetailDto? created = null;
+				try
+				{
+					var tmpContent = new StringContent(responseBody ?? string.Empty, Encoding.UTF8, "application/json");
+					created = await tmpContent.ReadFromJsonAsync<PollDetailDto>();
+				}
+				catch (JsonException jex)
+				{
+					_logger.LogError(jex, "Failed to deserialize PollDetailDto from API response.");
+				}
+
+				if (created == null)
+				{
+					ModelState.AddModelError(string.Empty, "Failed to create poll.");
+					return View(model);
+				}
+
+				return RedirectToAction(nameof(SharePage), new { id = created.Id });
+			}
+			catch (Exception ex)
+			{
+				_logger.LogError(ex, "Unexpected error while processing API response for Create poll.");
+				ModelState.AddModelError(string.Empty, "Failed to create poll.");
+				return View(model);
+			}
         }
 
-        [Authorize]
-        public async Task<IActionResult> Edit(Guid id)
-        {
-            var pollDto = await _pollVotingService.GetPollByIdAsync(id);
-            if (pollDto == null)
-            {
-                return NotFound();
-            }
+		[Authorize]
+		public async Task<IActionResult> Edit(Guid id)
+		{
+			var client = _httpClientFactory.CreateClient("API");
 
-            var poll = MapToPoll(pollDto);
-            var user = await _userManager.GetUserAsync(User);
-            if (!IsOwner(poll, user?.Id))
-            {
-                return Forbid();
-            }
+			var pollDto = await client.GetFromJsonAsync<PollDetailDto>(
+				$"api/PollVoting/{id}");
 
-            if (!CanEditPoll(poll, DateTimeOffset.UtcNow))
-            {
-                return BadRequest("The poll has been opened and cannot be edited.");
-            }
+			if (pollDto == null)
+			{
+				return NotFound();
+			}
 
-            var model = new PollCreateViewModel
-            {
-                Id = poll.Id,
-                Title = poll.Title,
-                Description = poll.Description,
-                RequireLogin = poll.RequireLogin,
-                IsAnonymous = poll.IsAnonymous,
-                StartsAt = poll.StartsAt,
-                EndsAt = poll.EndsAt,
-                Questions = poll.Questions
-                    .OrderBy(x => x.DisplayOrder)
-                    .Select(question => new PollQuestionCreateViewModel
-                    {
-                        Id = question.Id,
-                        Prompt = question.Prompt,
-                        Type = (int)question.Type,
-                        OptionsRaw = string.Join("\r\n", question.Options.OrderBy(x => x.DisplayOrder).Select(x => x.Text))
-                    })
-                    .ToList()
-            };
+			var poll = MapToPoll(pollDto);
+			var user = await _userManager.GetUserAsync(User);
 
-            return View(model);
-        }
+			if (!IsOwner(poll, user?.Id))
+			{
+				return Forbid();
+			}
 
-        [HttpPost]
+			if (!CanEditPoll(poll, DateTimeOffset.UtcNow))
+			{
+				return BadRequest("The poll has been opened and cannot be edited.");
+			}
+
+			var model = new PollCreateViewModel
+			{
+				Id = poll.Id,
+				Title = poll.Title,
+				Description = poll.Description,
+				RequireLogin = poll.RequireLogin,
+				IsAnonymous = poll.IsAnonymous,
+				StartsAt = poll.StartsAt,
+				EndsAt = poll.EndsAt,
+				Questions = poll.Questions
+					.OrderBy(x => x.DisplayOrder)
+					.Select(question => new PollQuestionCreateViewModel
+					{
+						Id = question.Id,
+						Prompt = question.Prompt,
+						Type = (int)question.Type,
+						OptionsRaw = string.Join("\r\n",
+							question.Options
+								.OrderBy(x => x.DisplayOrder)
+								.Select(x => x.Text))
+					})
+					.ToList()
+			};
+
+			return View(model);
+		}
+
+		[HttpPost]
         [Authorize]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> Edit(Guid id, PollCreateViewModel model)
         {
-            var pollDto = await _pollVotingService.GetPollByIdAsync(id);
+			var client = _httpClientFactory.CreateClient("API");
+
+			var pollDto = await client.GetFromJsonAsync<PollDetailDto>($"api/PollVoting/{id}");
             if (pollDto == null)
             {
                 return NotFound();
@@ -440,23 +508,27 @@ namespace CleanArchitect.MVC.Controllers
                 Questions = request
             };
 
-            var success = await _pollVotingService.UpdatePollAsync(id, updateRequest, user?.Id);
-            if (!success)
-            {
-                TempData["Error"] = "This poll cannot be edited in its current state.";
-                return RedirectToAction(nameof(Details), new { id });
-            }
+			var response = await client.PutAsJsonAsync($"api/PollVoting/{id}?userId={user?.Id}",updateRequest);
 
-            TempData["Success"] = "Poll has been updated.";
-            return RedirectToAction(nameof(Details), new { id });
-        }
+			if (!response.IsSuccessStatusCode)
+			{
+				TempData["Error"] = "This poll cannot be edited in its current state.";
+				return RedirectToAction(nameof(Details), new { id });
+			}
+
+			TempData["Success"] = "Poll has been updated.";
+			return RedirectToAction(nameof(Details), new { id });
+		}
 
         [Authorize]
         [HttpGet("Polls/SharePage/{id:guid}")]
         public async Task<IActionResult> SharePage(Guid id)
         {
-            var pollDto = await _pollVotingService.GetPollByIdAsync(id);
-            if (pollDto == null)
+			var client = _httpClientFactory.CreateClient("API");
+
+			var pollDto = await client.GetFromJsonAsync<PollDetailDto>(
+				$"api/PollVoting/{id}");
+			if (pollDto == null)
             {
                 return NotFound();
             }
@@ -482,314 +554,417 @@ namespace CleanArchitect.MVC.Controllers
             return View(poll);
         }
 
-        [HttpPost]
-        [Authorize]
-        [ValidateAntiForgeryToken]
-        public async Task<IActionResult> Open(Guid id)
-        {
-            var pollDto = await _pollVotingService.GetPollByIdAsync(id);
-            if (pollDto == null)
-            {
-                return NotFound();
-            }
+		[HttpPost]
+		[Authorize]
+		[ValidateAntiForgeryToken]
+		public async Task<IActionResult> Open(Guid id)
+		{
+			var client = _httpClientFactory.CreateClient("API");
 
-            var poll = MapToPoll(pollDto);
-            var user = await _userManager.GetUserAsync(User);
-            if (!IsOwner(poll, user?.Id))
-            {
-                return Forbid();
-            }
+			var pollDto = await client.GetFromJsonAsync<PollDetailDto>(
+				$"api/PollVoting/{id}");
 
-            var success = await _pollVotingService.OpenPollAsync(id);
-            if (!success)
-            {
-                TempData["Error"] = "Poll cannot be opened in its current state..";
-            }
-            else
-            {
-                TempData["Success"] = "The poll has been opened.";
-            }
+			if (pollDto == null)
+			{
+				return NotFound();
+			}
 
-            return RedirectToAction(nameof(Details), new { id });
-        }
+			var poll = MapToPoll(pollDto);
+			var user = await _userManager.GetUserAsync(User);
 
-        [HttpPost]
-        [Authorize]
-        [ValidateAntiForgeryToken]
-        public async Task<IActionResult> End(Guid id)
-        {
-            var pollDto = await _pollVotingService.GetPollByIdAsync(id);
-            if (pollDto == null)
-            {
-                return NotFound();
-            }
+			if (!IsOwner(poll, user?.Id))
+			{
+				return Forbid();
+			}
 
-            var poll = MapToPoll(pollDto);
-            var user = await _userManager.GetUserAsync(User);
-            if (!IsOwner(poll, user?.Id))
-            {
-                return Forbid();
-            }
+			var response = await client.PostAsync(
+				$"api/PollVoting/{id}/open",
+				null);
 
-            var success = await _pollVotingService.EndPollAsync(id);
-            if (!success)
-            {
-                TempData["Error"] = "Poll cannot be closed in its current state.";
-            }
-            else
-            {
-                TempData["Success"] = "The poll has been closed.";
-            }
+			if (!response.IsSuccessStatusCode)
+			{
+				TempData["Error"] = "Poll cannot be opened in its current state.";
+			}
+			else
+			{
+				TempData["Success"] = "The poll has been opened.";
+			}
 
-            return RedirectToAction(nameof(Details), new { id });
-        }
+			return RedirectToAction(nameof(Details), new { id });
+		}
 
-        [HttpPost]
-        [Authorize]
-        [ValidateAntiForgeryToken]
-        public async Task<IActionResult> Delete(Guid id)
-        {
-            var pollDto = await _pollVotingService.GetPollByIdAsync(id);
-            if (pollDto == null)
-            {
-                return NotFound();
-            }
+		[HttpPost]
+		[Authorize]
+		[ValidateAntiForgeryToken]
+		public async Task<IActionResult> End(Guid id)
+		{
+			var client = _httpClientFactory.CreateClient("API");
 
-            var poll = MapToPoll(pollDto);
-            var user = await _userManager.GetUserAsync(User);
-            if (!IsOwner(poll, user?.Id))
-            {
-                return Forbid();
-            }
+			var pollDto = await client.GetFromJsonAsync<PollDetailDto>(
+				$"api/PollVoting/{id}");
 
-            var success = await _pollVotingService.DeletePollAsync(id);
-            if (!success)
-            {
-                return NotFound();
-            }
-            TempData["Success"] = "The poll has been deleted.";
-            return RedirectToAction(nameof(Index));
-        }
+			if (pollDto == null)
+			{
+				return NotFound();
+			}
 
-        public async Task<IActionResult> Details(Guid id)
-        {
-            var pollDto = await _pollVotingService.GetPollByIdAsync(id);
-            if (pollDto == null)
-            {
-                return NotFound();
-            }
+			var poll = MapToPoll(pollDto);
+			var user = await _userManager.GetUserAsync(User);
 
-            var poll = MapToPoll(pollDto);
-            var user = await _userManager.GetUserAsync(User);
-            var isOwner = IsOwner(poll, user?.Id);
-            var stats = isOwner ? await _pollVotingService.GetPollStatsAsync(id) : null;
-            var shortCode = CreateShortCode(poll.Id);
-            var shareUrl = UriHelper.BuildAbsolute(
-                Request.Scheme,
-                Request.Host,
-                Request.PathBase,
-                Url.Action("Share", "Polls", new { code = shortCode }));
+			if (!IsOwner(poll, user?.Id))
+			{
+				return Forbid();
+			}
 
-            ViewBag.ShareUrl = shareUrl;
-            ViewBag.QrCodeBase64 = _qrCodeService.Generate(shareUrl);
-            ViewBag.Stats = stats;
-            ViewBag.IsOwner = isOwner;
-            return View(poll);
-        }
+			var response = await client.PostAsync(
+				$"api/PollVoting/{id}/close",
+				null);
 
-        public async Task<IActionResult> Vote(Guid id)
-        {
-            var pollDto = await _pollVotingService.GetPollByIdAsync(id);
-            if (pollDto == null)
-            {
-                return NotFound();
-            }
+			if (!response.IsSuccessStatusCode)
+			{
+				TempData["Error"] = "Poll cannot be closed in its current state.";
+			}
+			else
+			{
+				TempData["Success"] = "The poll has been closed.";
+			}
 
-            var poll = MapToPoll(pollDto);
-            var user = await _userManager.GetUserAsync(User);
-            if (poll.RequireLogin && user == null)
-            {
-                TempData["Error"] = "This poll requires you to log in before replying.";
-                return RedirectToAction("Login", "Authentication");
-            }
+			return RedirectToAction(nameof(Details), new { id });
+		}
 
-            if (IsOwner(poll, user?.Id))
-            {
-                ViewBag.IsOwner = true;
-                ViewBag.IsPreview = true;
-                ViewBag.AccessMessage = "Preview Mode. This is the preview mode. The poll is not yet open to participants.";
-                return View(poll);
-            }
+		[HttpPost]
+		[Authorize]
+		[ValidateAntiForgeryToken]
+		public async Task<IActionResult> Delete(Guid id)
+		{
+			var client = _httpClientFactory.CreateClient("API");
 
-            var now = DateTimeOffset.UtcNow;
-            if (!CanRespondToPoll(poll, now))
-            {
-                ViewBag.CanParticipate = false;
-                ViewBag.AccessMessage = GetRespondentAccessMessage(poll, now);
-                return View(poll);
-            }
+			var pollDto = await client.GetFromJsonAsync<PollDetailDto>(
+				$"api/PollVoting/{id}");
 
-            var answeredCookie = Request.Cookies[$"PollAnswered_{id}"];
-            var alreadyVoted = await _pollVotingService.HasUserVotedAsync(id, user?.Id);
+			if (pollDto == null)
+			{
+				return NotFound();
+			}
 
-            if (!string.IsNullOrWhiteSpace(answeredCookie) || alreadyVoted)
-            {
-                ViewBag.AlreadyVoted = true;
-                return View(poll);
-            }
+			var poll = MapToPoll(pollDto);
+			var user = await _userManager.GetUserAsync(User);
 
-            ViewBag.CanParticipate = true;
-            return View(poll);
-        }
+			if (!IsOwner(poll, user?.Id))
+			{
+				return Forbid();
+			}
 
-        [HttpGet("Polls/Share/{code?}")]
-        public async Task<IActionResult> Share(string? code)
-        {
-            if (string.IsNullOrWhiteSpace(code))
-            {
-                return NotFound();
-            }
+			var response = await client.DeleteAsync(
+				$"api/PollVoting/{id}");
 
-            var pollId = DecodeShortCode(code);
-            if (pollId == Guid.Empty)
-            {
-                return NotFound();
-            }
+			if (!response.IsSuccessStatusCode)
+			{
+				return NotFound();
+			}
 
-            var pollDto = await _pollVotingService.GetPollByIdAsync(pollId);
-            if (pollDto == null)
-            {
-                Response.Headers["X-Debug-Share"] = $"PollNotFound:{pollId}";
-                return NotFound();
-            }
+			TempData["Success"] = "The poll has been deleted.";
+			return RedirectToAction(nameof(Index));
+		}
 
-            var poll = MapToPoll(pollDto);
-            var user = await _userManager.GetUserAsync(User);
-            if (poll.RequireLogin && user == null)
-            {
-                TempData["Error"] = "This poll requires you to log in before replying.";
-                return RedirectToAction("Login", "Authentication");
-            }
+		public async Task<IActionResult> Details(Guid id)
+		{
+			var client = _httpClientFactory.CreateClient("API");
 
-            return RedirectToAction(nameof(Vote), new { id = poll.Id });
-        }
+			var pollDto = await client.GetFromJsonAsync<PollDetailDto>(
+				$"api/PollVoting/{id}");
 
-        [HttpPost]
-        [ValidateAntiForgeryToken]
-        [EnableRateLimiting(AppConstants.PollVoteLimitName)]
-        public async Task<IActionResult> Vote(PollVoteViewModel model)
-        {
-            var user = await _userManager.GetUserAsync(User);
-            var pollDto = await _pollVotingService.GetPollByIdAsync(model.PollId);
-            if (pollDto == null)
-            {
-                return NotFound();
-            }
+			if (pollDto == null)
+			{
+				return NotFound();
+			}
 
-            var poll = MapToPoll(pollDto);
-            if (poll == null)
-            {
-                return NotFound();
-            }
+			var poll = MapToPoll(pollDto);
+			var user = await _userManager.GetUserAsync(User);
 
-            if (poll.RequireLogin && user == null)
-            {
-                TempData["Error"] = "This poll requires you to log in before replying.";
-                return RedirectToAction("Login", "Authentication");
-            }
+			var isOwner = IsOwner(poll, user?.Id);
 
-            if (IsOwner(poll, user?.Id))
-            {
-                TempData["Info"] = "Owners cannot send feedback to their own polls.";
-                return RedirectToAction(nameof(Details), new { id = model.PollId });
-            }
+			var stats = isOwner
+				? await client.GetFromJsonAsync<PollStatsDto>(
+					$"api/PollVoting/{id}/stats")
+				: null;
 
-            if (!CanRespondToPoll(poll, DateTimeOffset.UtcNow))
-            {
-                TempData["Error"] = GetRespondentAccessMessage(poll, DateTimeOffset.UtcNow);
-                return RedirectToAction(nameof(Vote), new { id = model.PollId });
-            }
+			var shortCode = CreateShortCode(poll.Id);
 
-            var answeredCookie = Request.Cookies[$"PollAnswered_{model.PollId}"];
-            var alreadyVoted = await _pollVotingService.HasUserVotedAsync(model.PollId, user?.Id) || !string.IsNullOrWhiteSpace(answeredCookie);
-            if (!ModelState.IsValid)
-            {
-                ViewBag.CanParticipate = true;
-                return View(poll);
-            }
+			var shareUrl = UriHelper.BuildAbsolute(
+				Request.Scheme,
+				Request.Host,
+				Request.PathBase,
+				Url.Action("Share", "Polls", new { code = shortCode }));
 
-            if (alreadyVoted)
-            {
-                TempData["Info"] = "You have already submitted a response for this poll.";
-                return RedirectToAction(nameof(Details), new { id = model.PollId });
-            }
+			ViewBag.ShareUrl = shareUrl;
+			ViewBag.QrCodeBase64 = _qrCodeService.Generate(shareUrl);
+			ViewBag.Stats = stats;
+			ViewBag.IsOwner = isOwner;
 
-            var voteRequest = model.ToVoteRequestDto();
-            var success = await _pollVotingService.VoteAsync(model.PollId, voteRequest.Answers, user?.Id, Request.HttpContext.Connection.RemoteIpAddress?.ToString(), Request.Headers["User-Agent"].ToString());
+			return View(poll);
+		}
 
-            if (!success)
-            {
-                TempData["Error"] = "Failed to submit response. Please check the poll's open time and login requirements.";
-            }
-            else
-            {
-                Response.Cookies.Append($"PollAnswered_{model.PollId}", "true", new CookieOptions
-                {
-                    HttpOnly = true,
-                    SameSite = SameSiteMode.Lax,
-                    Expires = DateTimeOffset.UtcNow.AddYears(1)
-                });
+		public async Task<IActionResult> Vote(Guid id)
+		{
+			var client = _httpClientFactory.CreateClient("API");
 
-                var stats = await _pollVotingService.GetPollStatsAsync(model.PollId);
-                if (stats != null)
-                {
-                    await _hubContext.Clients.Group($"pollstats-{model.PollId}").SendAsync("PollStatisticsUpdated", stats);
-                }
+			var pollDto = await client.GetFromJsonAsync<PollDetailDto>(
+				$"api/PollVoting/{id}");
 
-                TempData["Success"] = "Feedback submitted successfully.";
-            }
+			if (pollDto == null)
+			{
+				return NotFound();
+			}
 
-            return RedirectToAction(nameof(Vote), new { id = model.PollId });
-        }
+			var poll = MapToPoll(pollDto);
+			var user = await _userManager.GetUserAsync(User);
 
-        [Authorize]
-        public async Task<IActionResult> Statistics(Guid id)
-        {
-            var poll = await _pollVotingService.GetPollByIdAsync(id);
-            if (poll == null)
-            {
-                return NotFound();
-            }
+			if (poll.RequireLogin && user == null)
+			{
+				TempData["Error"] = "This poll requires you to log in before replying.";
+				return RedirectToAction("Login", "Authentication");
+			}
 
-            var user = await _userManager.GetUserAsync(User);
-            if (poll.CreatedById != user?.Id)
-            {
-                return Forbid();
-            }
+			if (IsOwner(poll, user?.Id))
+			{
+				ViewBag.IsOwner = true;
+				ViewBag.IsPreview = true;
+				ViewBag.AccessMessage = "Preview Mode. This is the preview mode. The poll is not yet open to participants.";
+				return View(poll);
+			}
 
-            var stats = await _pollVotingService.GetPollStatsAsync(id);
-            ViewBag.IsOwner = true;
-            ViewBag.PollId = id;
-            return View(stats);
-        }
+			var now = DateTimeOffset.UtcNow;
+			if (!CanRespondToPoll(poll, now))
+			{
+				ViewBag.CanParticipate = false;
+				ViewBag.AccessMessage = GetRespondentAccessMessage(poll, now);
+				return View(poll);
+			}
 
-        [Authorize]
-        public async Task<IActionResult> Stats(Guid id)
-        {
-            var poll = await _pollVotingService.GetPollByIdAsync(id);
-            if (poll == null)
-            {
-                return NotFound();
-            }
+			var answeredCookie = Request.Cookies[$"PollAnswered_{id}"];
 
-            var user = await _userManager.GetUserAsync(User);
-            if (poll.CreatedById != user?.Id)
-            {
-                return Forbid();
-            }
+			var alreadyVoted = await client.GetFromJsonAsync<bool>(
+				$"api/PollVoting/{id}/has-voted?userId={user?.Id}");
 
-            var stats = await _pollVotingService.GetPollStatsAsync(id);
-            return PartialView("_StatsPartial", stats);
-        }
-    }
+			if (!string.IsNullOrWhiteSpace(answeredCookie) || alreadyVoted)
+			{
+				ViewBag.AlreadyVoted = true;
+				return View(poll);
+			}
+
+			ViewBag.CanParticipate = true;
+			return View(poll);
+		}
+
+		[HttpGet("Polls/Share/{code?}")]
+		public async Task<IActionResult> Share(string? code)
+		{
+			if (string.IsNullOrWhiteSpace(code))
+			{
+				return NotFound();
+			}
+
+			var pollId = DecodeShortCode(code);
+			if (pollId == Guid.Empty)
+			{
+				return NotFound();
+			}
+
+			var client = _httpClientFactory.CreateClient("API");
+
+			var pollDto = await client.GetFromJsonAsync<PollDetailDto>(
+				$"api/PollVoting/{pollId}");
+
+			if (pollDto == null)
+			{
+				Response.Headers["X-Debug-Share"] = $"PollNotFound:{pollId}";
+				return NotFound();
+			}
+
+			var poll = MapToPoll(pollDto);
+			var user = await _userManager.GetUserAsync(User);
+
+			if (poll.RequireLogin && user == null)
+			{
+				TempData["Error"] = "This poll requires you to log in before replying.";
+				return RedirectToAction("Login", "Authentication");
+			}
+
+			return RedirectToAction(nameof(Vote), new { id = poll.Id });
+		}
+
+		[HttpPost]
+		[ValidateAntiForgeryToken]
+		[EnableRateLimiting(AppConstants.PollVoteLimitName)]
+		public async Task<IActionResult> Vote(PollVoteViewModel model)
+		{
+			var client = _httpClientFactory.CreateClient("API");
+
+			var user = await _userManager.GetUserAsync(User);
+
+			var pollDto = await client.GetFromJsonAsync<PollDetailDto>(
+				$"api/PollVoting/{model.PollId}");
+
+			if (pollDto == null)
+			{
+				return NotFound();
+			}
+
+			var poll = MapToPoll(pollDto);
+
+			if (poll == null)
+			{
+				return NotFound();
+			}
+
+			if (poll.RequireLogin && user == null)
+			{
+				TempData["Error"] = "This poll requires you to log in before replying.";
+				return RedirectToAction("Login", "Authentication");
+			}
+
+			if (IsOwner(poll, user?.Id))
+			{
+				TempData["Info"] = "Owners cannot send feedback to their own polls.";
+				return RedirectToAction(nameof(Details), new { id = model.PollId });
+			}
+
+			if (!CanRespondToPoll(poll, DateTimeOffset.UtcNow))
+			{
+				TempData["Error"] = GetRespondentAccessMessage(poll, DateTimeOffset.UtcNow);
+				return RedirectToAction(nameof(Vote), new { id = model.PollId });
+			}
+
+			var answeredCookie = Request.Cookies[$"PollAnswered_{model.PollId}"];
+
+			var alreadyVoted =
+				await client.GetFromJsonAsync<bool>(
+					$"api/PollVoting/{model.PollId}/has-voted?userId={user?.Id}")
+				|| !string.IsNullOrWhiteSpace(answeredCookie);
+
+			if (!ModelState.IsValid)
+			{
+				ViewBag.CanParticipate = true;
+				return View(poll);
+			}
+
+			if (alreadyVoted)
+			{
+				TempData["Info"] = "You have already submitted a response for this poll.";
+				return RedirectToAction(nameof(Details), new { id = model.PollId });
+			}
+
+			var voteRequest = model.ToVoteRequestDto();
+
+			var response = await client.PostAsJsonAsync(
+				$"api/PollVoting/{model.PollId}/vote?userId={user?.Id}",
+				voteRequest.Answers);
+
+			if (!response.IsSuccessStatusCode)
+			{
+				TempData["Error"] = "Failed to submit response. Please check the poll's open time and login requirements.";
+			}
+			else
+			{
+				Response.Cookies.Append($"PollAnswered_{model.PollId}", "true", new CookieOptions
+				{
+					HttpOnly = true,
+					SameSite = SameSiteMode.Lax,
+					Expires = DateTimeOffset.UtcNow.AddYears(1)
+				});
+
+				var stats = await client.GetFromJsonAsync<PollStatsDto>(
+					$"api/PollVoting/{model.PollId}/stats");
+
+				if (stats != null)
+				{
+					await _hubContext.Clients
+						.Group($"pollstats-{model.PollId}")
+						.SendAsync("PollStatisticsUpdated", stats);
+				}
+
+				TempData["Success"] = "Feedback submitted successfully.";
+			}
+
+			return RedirectToAction(nameof(Vote), new { id = model.PollId });
+		}
+
+		[Authorize]
+		public async Task<IActionResult> Statistics(Guid id)
+		{
+			var client = _httpClientFactory.CreateClient("API");
+
+			var poll = await client.GetFromJsonAsync<PollDetailDto>(
+				$"api/PollVoting/{id}");
+
+			if (poll == null)
+			{
+				return NotFound();
+			}
+
+			var user = await _userManager.GetUserAsync(User);
+
+			if (poll.CreatedById != user?.Id)
+			{
+				return Forbid();
+			}
+
+			// Diagnostic: fetch raw response and log before deserializing
+			try
+			{
+				var statsResponse = await client.GetAsync($"api/PollVoting/{id}/stats");
+				_logger.LogInformation("Stats API response status: {StatusCode}", statsResponse.StatusCode);
+				var statsRaw = await statsResponse.Content.ReadAsStringAsync();
+				_logger.LogInformation("Stats API raw JSON: {Json}", statsRaw);
+
+				PollStatsDto? stats = null;
+				try
+				{
+					var tmp = new StringContent(statsRaw ?? string.Empty, Encoding.UTF8, "application/json");
+					stats = await tmp.ReadFromJsonAsync<PollStatsDto>();
+				}
+				catch (JsonException jex)
+				{
+					_logger.LogError(jex, "Failed to deserialize PollStatsDto from API response.");
+				}
+
+				ViewBag.IsOwner = true;
+				ViewBag.PollId = id;
+
+				return View(stats);
+			}
+			catch (Exception ex)
+			{
+				_logger.LogError(ex, "Unexpected error while fetching stats from API.");
+				return StatusCode(500);
+			}
+		}
+
+		[Authorize]
+		public async Task<IActionResult> Stats(Guid id)
+		{
+			var client = _httpClientFactory.CreateClient("API");
+
+			var poll = await client.GetFromJsonAsync<PollDetailDto>(
+				$"api/PollVoting/{id}");
+
+			if (poll == null)
+			{
+				return NotFound();
+			}
+
+			var user = await _userManager.GetUserAsync(User);
+
+			if (poll.CreatedById != user?.Id)
+			{
+				return Forbid();
+			}
+
+			var stats = await client.GetFromJsonAsync<PollStatsDto>(
+				$"api/PollVoting/{id}/stats");
+
+			return PartialView("_StatsPartial", stats);
+		}
+	}
 }
